@@ -1,0 +1,6 @@
+{
+  "name": "DARK HUB + OPeRaX Ecosystem",
+  "description": "Independent media processing, management, and distribution platform (DARK HUB) integrated via Dark Bridge WebSocket protocol with the OPeRaX Android browser ecosystem and Compatibility Lab.",
+  "requestFramePermissions": ["camera", "microphone"],
+  "majorCapabilities": []
+}

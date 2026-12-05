@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: dark-hub-bridge
+    runtime: docker
+    plan: free
+    autoDeploy: true
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DARKHUB_DATA_DIR
+        value: /app/data
