@@ -1,0 +1,91 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="64dp"
+    android:height="64dp"
+    android:viewportWidth="64"
+    android:viewportHeight="64">
+
+    <!-- Obsidian Medallion Background -->
+    <path android:pathData="M32,3 A29,29 0 1,1 31.99,3 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="6"
+                android:startY="6"
+                android:endX="58"
+                android:endY="58"
+                android:type="linear">
+                <item android:color="#090B12" android:offset="0" />
+                <item android:color="#121629" android:offset="0.55" />
+                <item android:color="#1C1433" android:offset="1" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Brushed Champagne-Gold & Sapphire-Violet Orbital Bezel -->
+    <path
+        android:pathData="M32,4.5 A27.5,27.5 0 1,1 31.99,4.5 Z"
+        android:strokeWidth="2.4">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:startX="4"
+                android:startY="4"
+                android:endX="60"
+                android:endY="60"
+                android:type="linear">
+                <item android:color="#FDE68A" android:offset="0" />
+                <item android:color="#D4AF37" android:offset="0.35" />
+                <item android:color="#60A5FA" android:offset="0.7" />
+                <item android:color="#8B5CF6" android:offset="1" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Inner Platinum Hairline Ring -->
+    <path
+        android:pathData="M32,8.5 A23.5,23.5 0 1,1 31.99,8.5 Z"
+        android:strokeWidth="0.9"
+        android:strokeColor="#22FFFFFF" />
+
+    <!-- Sculpted Geometric Luxury X — Platinum-Chrome Diagonal Blade -->
+    <path android:pathData="M18.5,17.5 L25.2,17.5 L45.5,46.5 L38.8,46.5 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="16"
+                android:startY="16"
+                android:endX="48"
+                android:endY="48"
+                android:type="linear">
+                <item android:color="#FFFFFF" android:offset="0" />
+                <item android:color="#E2E8F0" android:offset="0.5" />
+                <item android:color="#94A3B8" android:offset="1" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Sculpted Geometric Luxury X — Champagne-Gold & Violet Prism Blade -->
+    <path android:pathData="M39.2,17.5 L45.5,17.5 L24.8,46.5 L18.5,46.5 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="48"
+                android:startY="16"
+                android:endX="16"
+                android:endY="48"
+                android:type="linear">
+                <item android:color="#FEF08A" android:offset="0" />
+                <item android:color="#D4AF37" android:offset="0.45" />
+                <item android:color="#8B5CF6" android:offset="1" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Central Diamond Core Jewel -->
+    <path
+        android:pathData="M32,27.6 L36.2,32 L32,36.4 L27.8,32 Z"
+        android:fillColor="#0B0E17"
+        android:strokeWidth="1.2"
+        android:strokeColor="#FDE68A" />
+    <path
+        android:pathData="M32,30.5 A1.5,1.5 0 1,0 32.01,30.5 Z"
+        android:fillColor="#FFFFFF" />
+</vector>

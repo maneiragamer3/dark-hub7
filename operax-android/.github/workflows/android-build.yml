@@ -1,0 +1,123 @@
+name: Build OPeRaX Android APK
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: 'Publicar APK em GitHub Releases (link direto pela rede)'
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    name: Build Debug & Signed Release APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Configure Release Signing (Secrets or CI Keystore)
+        env:
+          KEYSTORE_B64: ${{ secrets.OPERAX_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.OPERAX_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.OPERAX_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.OPERAX_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASS" ]; then
+            echo "$KEYSTORE_B64" | base64 --decode > operax-release.jks
+            {
+              echo "storeFile=operax-release.jks"
+              echo "storePassword=$KEYSTORE_PASS"
+              echo "keyAlias=$KEY_ALIAS"
+              echo "keyPassword=$KEY_PASS"
+            } > keystore.properties
+          else
+            echo "No GitHub signing secrets found; generating temporary CI keystore so APK can be installed."
+            keytool -genkeypair -v \
+              -keystore operax-ci-temp.jks \
+              -keyalg RSA -keysize 2048 -validity 3650 \
+              -alias operax \
+              -storepass operax123456 \
+              -keypass operax123456 \
+              -dname "CN=OPeRaX Browser, O=OPeRaX, L=Local, C=BR"
+            {
+              echo "storeFile=operax-ci-temp.jks"
+              echo "storePassword=operax123456"
+              echo "keyAlias=operax"
+              echo "keyPassword=operax123456"
+            } > keystore.properties
+          fi
+
+      - name: Run Unit Tests & Build APKs
+        run: gradle testDebugUnitTest assembleDebug assembleRelease --no-daemon
+
+      - name: Upload Signed Release APK
+        uses: actions/upload-artifact@v6
+        with:
+          name: operax-android-release-apk
+          path: app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+
+      - name: Upload Debug APK
+        uses: actions/upload-artifact@v6
+        with:
+          name: operax-android-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
+      - name: Publish Direct APK to GitHub Releases
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.publish_release != false }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          APK_FILE=$(ls app/build/outputs/apk/release/*.apk | head -n 1)
+          if [ -z "$APK_FILE" ]; then
+            echo "::warning::Release APK not found"
+            exit 0
+          fi
+          cp "$APK_FILE" operax-android-release.apk
+          if [[ "${{ github.ref }}" == refs/tags/* ]]; then
+            RELEASE_TAG="${{ github.ref_name }}"
+          else
+            RELEASE_TAG="latest"
+          fi
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" operax-android-release.apk --clobber || {
+              echo "::warning::Não foi possível publicar o Release. Ative Settings -> Actions -> General -> Workflow permissions -> Read and write permissions."
+              exit 0
+            }
+          else
+            gh release create "$RELEASE_TAG" operax-android-release.apk \
+              --target "${{ github.sha }}" \
+              --title "OPeRaX Android ($RELEASE_TAG)" \
+              --notes "APK assinado gerado automaticamente via GitHub Actions para download direto pela rede." \
+              --latest || {
+              echo "::warning::Não foi possível criar o Release. Ative Settings -> Actions -> General -> Workflow permissions -> Read and write permissions."
+              exit 0
+            }
+          fi
