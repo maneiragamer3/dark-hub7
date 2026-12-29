@@ -85,6 +85,9 @@ interface OPeRaXDao {
     @Query("SELECT * FROM site_permissions ORDER BY updatedAt DESC")
     fun observeSitePermissions(): Flow<List<SitePermissionEntity>>
 
+    @Query("SELECT * FROM site_permissions")
+    suspend fun getAllSitePermissions(): List<SitePermissionEntity>
+
     @Query("SELECT * FROM site_permissions WHERE origin = :origin AND permission = :permission LIMIT 1")
     suspend fun getSitePermission(origin: String, permission: String): SitePermissionEntity?
 

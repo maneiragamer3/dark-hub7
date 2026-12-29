@@ -225,7 +225,8 @@ object WebViewEngine {
         },
         onGeolocationPermissionHidden: () -> Unit = {},
         onWebPermissionCanceled: (request: PermissionRequest) -> Unit = {},
-        onMainFrameError: (message: String?) -> Unit = {}
+        onMainFrameError: (message: String?) -> Unit = {},
+        onDirectCameraPermissionRequested: (origin: String) -> Unit = {}
     ) {
         val settings = webView.settings
         settings.javaScriptEnabled = true
@@ -263,7 +264,7 @@ object WebViewEngine {
         ensureServiceWorkerInterception(mediaIntegration)
 
         webView.addJavascriptInterface(
-            OPeRaXMediaJsBridge(mediaIntegration, permissionManager),
+            OPeRaXMediaJsBridge(mediaIntegration, permissionManager, onDirectCameraPermissionRequested),
             "OPeRaXMediaBridge"
         )
 

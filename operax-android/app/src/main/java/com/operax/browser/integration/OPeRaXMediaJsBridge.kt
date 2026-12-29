@@ -14,7 +14,8 @@ import org.json.JSONObject
  */
 class OPeRaXMediaJsBridge(
     private val mediaIntegration: MediaIntegrationManager,
-    private val permissionManager: PermissionManager? = null
+    private val permissionManager: PermissionManager? = null,
+    private val onRequestNativeCameraPermission: ((origin: String) -> Unit)? = null
 ) {
     @JavascriptInterface
     fun getBridgeState(): String {
@@ -30,6 +31,17 @@ class OPeRaXMediaJsBridge(
     fun hasNativeCameraPermission(origin: String): Boolean {
         val pm = permissionManager ?: return false
         return pm.hasCameraPermissionForOrigin(origin)
+    }
+
+    @JavascriptInterface
+    fun getNativeCameraPermissionState(origin: String): String {
+        val pm = permissionManager ?: return "prompt"
+        return pm.getCameraPermissionState(origin)
+    }
+
+    @JavascriptInterface
+    fun requestNativeCameraPermission(origin: String) {
+        onRequestNativeCameraPermission?.invoke(PermissionManager.normalizeOrigin(origin))
     }
 
     @JavascriptInterface
@@ -119,7 +131,7 @@ class OPeRaXMediaJsBridge(
             put("hasCachedImage", mediaIntegration.getActiveImageDataUrl().isNotBlank())
             put("width", rawW)
             put("height", rawH)
-            put("fps", (session?.fps ?: 30).coerceIn(24, 30))
+            put("fps", (session?.fps ?: 30).coerceIn(24, 60))
             put("loop", session?.loop ?: true)
             put("isPaused", session?.state == "PAUSED")
             put("streamUrl", session?.streamUrl ?: "")

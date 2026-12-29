@@ -158,9 +158,12 @@ fun BrowserScreen(
 
     val pendingWebPermQueue = remember { mutableStateListOf<Pair<Array<String>, PermissionRequest>>() }
     val pendingGeoPermQueue = remember { mutableStateListOf<Pair<String, GeolocationPermissions.Callback>>() }
+    val pendingDirectCameraPermQueue = remember { mutableStateListOf<String>() }
     var geoPendingRemember by remember { mutableStateOf(true) }
     var awaitingOsLocationLauncher by remember { mutableStateOf(false) }
+    var awaitingOsCameraLauncher by remember { mutableStateOf(false) }
     var geoPermissionBlockedInOs by remember { mutableStateOf(false) }
+    var cameraPermissionBlockedInOs by remember { mutableStateOf(false) }
     var showLocationServicesHint by remember { mutableStateOf(false) }
     var permRefreshTick by remember { mutableIntStateOf(0) }
     val tabLoadErrors = remember { mutableStateMapOf<String, String>() }
@@ -210,21 +213,37 @@ fun BrowserScreen(
         )
     }
 
+    fun notifyWebViewsCameraPermission(origin: String, state: String) {
+        val normOrigin = PermissionManager.normalizeOrigin(origin)
+        val qOrigin = org.json.JSONObject.quote(normOrigin)
+        val qState = org.json.JSONObject.quote(state)
+        tabWebViews.values.forEach { wv ->
+            wv.post {
+                wv.evaluateJavascript(
+                    "window.__operaxNotifyCameraPermission && window.__operaxNotifyCameraPermission($qOrigin, $qState);",
+                    null
+                )
+            }
+        }
+    }
+
     val runtimePermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { grants ->
+        awaitingOsCameraLauncher = false
         permRefreshTick++
+        val camGranted = grants[Manifest.permission.CAMERA] == true ||
+            permissionManager.hasAndroidPermission(Manifest.permission.CAMERA)
         val pending = pendingWebPermQueue.firstOrNull()
         if (pending != null) {
             pendingWebPermQueue.removeAt(0)
             val origin = PermissionManager.normalizeOrigin(pending.second.origin?.toString().orEmpty())
             val fullResources = pending.second.resources ?: pending.first
+            val requestedCam = fullResources.contains(PermissionRequest.RESOURCE_VIDEO_CAPTURE)
             scope.launch {
                 val allowedResources = fullResources.filter { res ->
                     when (res) {
-                        PermissionRequest.RESOURCE_VIDEO_CAPTURE ->
-                            grants[Manifest.permission.CAMERA] == true ||
-                                permissionManager.hasAndroidPermission(Manifest.permission.CAMERA)
+                        PermissionRequest.RESOURCE_VIDEO_CAPTURE -> camGranted
                         PermissionRequest.RESOURCE_AUDIO_CAPTURE ->
                             grants[Manifest.permission.RECORD_AUDIO] == true ||
                                 permissionManager.hasAndroidPermission(Manifest.permission.RECORD_AUDIO)
@@ -240,6 +259,34 @@ fun BrowserScreen(
                     runCatching { pending.second.grant(allowedResources) }
                 } else {
                     runCatching { pending.second.deny() }
+                }
+                if (requestedCam) {
+                    if (camGranted) {
+                        cameraPermissionBlockedInOs = false
+                        pendingDirectCameraPermQueue.removeAll { it == origin }
+                        notifyWebViewsCameraPermission(origin, "granted")
+                    } else {
+                        cameraPermissionBlockedInOs = true
+                        pendingDirectCameraPermQueue.removeAll { it == origin }
+                        notifyWebViewsCameraPermission(origin, "denied")
+                    }
+                }
+            }
+        } else if (pendingDirectCameraPermQueue.isNotEmpty()) {
+            val directOrigins = pendingDirectCameraPermQueue.toList()
+            pendingDirectCameraPermQueue.clear()
+            scope.launch {
+                if (camGranted) {
+                    cameraPermissionBlockedInOs = false
+                    directOrigins.forEach { orig ->
+                        permissionManager.setSitePermission(orig, PermissionRequest.RESOURCE_VIDEO_CAPTURE, true)
+                        notifyWebViewsCameraPermission(orig, "granted")
+                    }
+                } else {
+                    cameraPermissionBlockedInOs = true
+                    directOrigins.forEach { orig ->
+                        notifyWebViewsCameraPermission(orig, "denied")
+                    }
                 }
             }
         }
@@ -490,6 +537,28 @@ fun BrowserScreen(
                 } else {
                     tabLoadErrors[tab.id] = msg
                 }
+            },
+            onDirectCameraPermissionRequested = { rawOrigin ->
+                wv.post {
+                    val normOrigin = PermissionManager.normalizeOrigin(rawOrigin)
+                    when (permissionManager.getCameraPermissionState(normOrigin)) {
+                        "granted" -> {
+                            notifyWebViewsCameraPermission(normOrigin, "granted")
+                        }
+                        "denied" -> {
+                            notifyWebViewsCameraPermission(normOrigin, "denied")
+                        }
+                        else -> {
+                            val alreadyInWebQueue = pendingWebPermQueue.any { (res, req) ->
+                                res.contains(PermissionRequest.RESOURCE_VIDEO_CAPTURE) &&
+                                    PermissionManager.normalizeOrigin(req.origin?.toString().orEmpty()) == normOrigin
+                            }
+                            if (!alreadyInWebQueue && !awaitingOsCameraLauncher && !pendingDirectCameraPermQueue.contains(normOrigin)) {
+                                pendingDirectCameraPermQueue.add(normOrigin)
+                            }
+                        }
+                    }
+                }
             }
         )
         tabWebViews[tab.id] = wv
@@ -510,6 +579,7 @@ fun BrowserScreen(
     }
 
     LaunchedEffect(Unit) {
+        permissionManager.preloadSitePermissions()
         val saved = dao.getBridgeConfig()
         val initialHubUrl = if (saved != null) {
             hubUrlInput = saved.hubBaseUrl
@@ -1992,11 +2062,15 @@ fun BrowserScreen(
                     }
                     if (missing.isEmpty()) {
                         pendingWebPermQueue.remove(activeWebPerm)
+                        pendingDirectCameraPermQueue.removeAll { it == origin }
                         scope.launch {
                             fullResources.forEach { r ->
                                 permissionManager.setSitePermission(origin, r, true)
                             }
                             runCatching { req.grant(fullResources) }
+                            if (fullResources.contains(PermissionRequest.RESOURCE_VIDEO_CAPTURE)) {
+                                notifyWebViewsCameraPermission(origin, "granted")
+                            }
                         }
                     } else {
                         val androidPerms = mutableListOf<String>()
@@ -2007,6 +2081,9 @@ fun BrowserScreen(
                             androidPerms.add(Manifest.permission.RECORD_AUDIO)
                         }
                         if (androidPerms.isNotEmpty()) {
+                            if (androidPerms.contains(Manifest.permission.CAMERA)) {
+                                awaitingOsCameraLauncher = true
+                            }
                             runtimePermLauncher.launch(androidPerms.toTypedArray())
                         } else {
                             pendingWebPermQueue.remove(activeWebPerm)
@@ -2020,14 +2097,108 @@ fun BrowserScreen(
             dismissButton = {
                 TextButton(onClick = {
                     pendingWebPermQueue.remove(activeWebPerm)
+                    pendingDirectCameraPermQueue.removeAll { it == origin }
                     scope.launch {
                         resources.forEach { r ->
                             permissionManager.setSitePermission(origin, r, false)
                         }
                     }
+                    if (resources.contains(PermissionRequest.RESOURCE_VIDEO_CAPTURE)) {
+                        notifyWebViewsCameraPermission(origin, "denied")
+                    }
                     runCatching { req.deny() }
                 }) {
                     Text("Negar")
+                }
+            }
+        )
+    }
+
+    // Direct Camera Permission Modal (triggered via JS bridge for liveness pages like Mercado Livre & iframes)
+    val activeDirectCamOrigin = pendingDirectCameraPermQueue.firstOrNull()
+    if (activeDirectCamOrigin != null && activeWebPerm == null && activeGeoPrompt == null) {
+        val vcamActiveForDirectCam = virtualCamEnabled && (forceVirtualCamPrimary || activeHubSession != null)
+        AlertDialog(
+            onDismissRequest = {
+                pendingDirectCameraPermQueue.remove(activeDirectCamOrigin)
+                notifyWebViewsCameraPermission(activeDirectCamOrigin, "denied")
+            },
+            title = { Text("Permissão de Câmera", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        "$activeDirectCamOrigin solicitou acesso à câmera para verificação.",
+                        color = colors.onSurfaceVariant
+                    )
+                    if (vcamActiveForDirectCam) {
+                        Text(
+                            "Após permitir no Android, a mídia de câmera será enviada diretamente do DARK HUB.",
+                            fontSize = 11.sp,
+                            color = colors.primary
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    if (permissionManager.hasAndroidPermission(Manifest.permission.CAMERA)) {
+                        pendingDirectCameraPermQueue.remove(activeDirectCamOrigin)
+                        scope.launch {
+                            permissionManager.setSitePermission(
+                                activeDirectCamOrigin,
+                                PermissionRequest.RESOURCE_VIDEO_CAPTURE,
+                                true
+                            )
+                            notifyWebViewsCameraPermission(activeDirectCamOrigin, "granted")
+                        }
+                    } else {
+                        awaitingOsCameraLauncher = true
+                        runtimePermLauncher.launch(arrayOf(Manifest.permission.CAMERA))
+                    }
+                }) {
+                    Text("Permitir")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    pendingDirectCameraPermQueue.remove(activeDirectCamOrigin)
+                    scope.launch {
+                        permissionManager.setSitePermission(
+                            activeDirectCamOrigin,
+                            PermissionRequest.RESOURCE_VIDEO_CAPTURE,
+                            false
+                        )
+                    }
+                    notifyWebViewsCameraPermission(activeDirectCamOrigin, "denied")
+                }) {
+                    Text("Negar")
+                }
+            }
+        )
+    }
+
+    if (cameraPermissionBlockedInOs) {
+        AlertDialog(
+            onDismissRequest = { cameraPermissionBlockedInOs = false },
+            title = { Text("Câmera bloqueada no Android", fontWeight = FontWeight.Bold, fontSize = 16.sp) },
+            text = {
+                Text(
+                    "O sistema Android negou a permissão de câmera para o OPeRaX. Abra as Configurações do App e permita a Câmera para autorizar sites como Mercado Livre e Daycoval a usarem a mídia do DARK HUB.",
+                    color = colors.onSurfaceVariant,
+                    fontSize = 13.sp
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    cameraPermissionBlockedInOs = false
+                    openAppSettings()
+                }) {
+                    Text("Abrir Configurações")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { cameraPermissionBlockedInOs = false }) {
+                    Text("Fechar")
                 }
             }
         )

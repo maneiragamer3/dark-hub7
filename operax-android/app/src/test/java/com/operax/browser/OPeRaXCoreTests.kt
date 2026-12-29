@@ -308,4 +308,19 @@ class OPeRaXCoreTests {
             com.operax.browser.core.WebViewEngine.resolveFileChooserMimeType(arrayOf("image/jpeg", "image/webp"))
         )
     }
+
+    @Test
+    fun virtualCamera_supports_kyc_borderless_liveness_permission_and_live_transport() {
+        val script = com.operax.browser.core.VirtualCameraShim.DOCUMENT_START_SCRIPT
+        assertTrue(script.contains("isStrictKycHost"))
+        assertTrue(script.contains("detectContentCropRect"))
+        assertTrue(script.contains("enforceConsumerVideoCover"))
+        assertTrue(script.contains("requestNativeCameraPermission"))
+        assertTrue(script.contains("__operaxNotifyCameraPermission"))
+        assertTrue(script.contains("playbackPaused"))
+        assertTrue(script.contains("playbackLoop"))
+        assertTrue(script.contains("seekSeq"))
+        assertTrue(script.contains("frameRate: { min: 1, max: 60 }"))
+        assertFalse(script.contains("if (st.freezeFrame && hasPaintedRealContent) return;"))
+    }
 }

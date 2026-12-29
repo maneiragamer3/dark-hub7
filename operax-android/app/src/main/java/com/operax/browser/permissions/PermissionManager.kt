@@ -49,9 +49,28 @@ class PermissionManager(
         return decisionCache["$normOrigin::$permission"] == true
     }
 
+    suspend fun preloadSitePermissions() {
+        runCatching {
+            val saved = dao.getAllSitePermissions()
+            for (entity in saved) {
+                decisionCache[entity.originAndPermission] = entity.granted
+            }
+        }
+    }
+
+    fun getCameraPermissionState(origin: String): String {
+        val normOrigin = normalizeOrigin(origin)
+        val hasOsCamera = hasAndroidPermission(Manifest.permission.CAMERA)
+        val siteDecision = decisionCache["$normOrigin::${PermissionRequest.RESOURCE_VIDEO_CAPTURE}"]
+        return when {
+            siteDecision == false -> "denied"
+            hasOsCamera && siteDecision == true -> "granted"
+            else -> "prompt"
+        }
+    }
+
     fun hasCameraPermissionForOrigin(origin: String): Boolean {
-        return hasAndroidPermission(Manifest.permission.CAMERA) &&
-            hasCachedSitePermission(origin, PermissionRequest.RESOURCE_VIDEO_CAPTURE)
+        return getCameraPermissionState(origin) == "granted"
     }
 
     suspend fun evaluateWebRequest(origin: String, resources: Array<String>): Map<String, Boolean> {

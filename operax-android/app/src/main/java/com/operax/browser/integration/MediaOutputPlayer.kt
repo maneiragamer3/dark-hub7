@@ -194,7 +194,7 @@ fun MediaOutputPlayer(
         var dynPanX = 0f
         var dynPanY = 0f
         var dynRot = 0f
-        if (studio.motionMode != "none") {
+        if (studio.motionMode != "none" && !studio.freezeFrame) {
             val t = elapsedSec * studio.motionSpeed
             val inten = studio.motionIntensity
             when (studio.motionMode) {

@@ -133,6 +133,68 @@ object VirtualCameraShim {
           var __relayInFlight = false;
           var __relaySeq = 0;
           var __relayPending = {};
+          var __camPermState = 'prompt';
+          var __camPermKnown = false;
+          var __camPermStatuses = [];
+          var __camPermWaiters = [];
+
+          function isStrictKycHost() {
+            try {
+              var h = (w.location && w.location.hostname ? String(w.location.hostname) : '').toLowerCase();
+              if (!h) return false;
+              var markers = [
+                'daycoval', 'mercadolivre', 'mercadopago', 'unico', 'acessobio',
+                'facetec', 'iproov', 'certiface', 'caf.io', 'serpro', 'santander',
+                'bradesco', 'itau', 'nubank', 'bancointer', 'c6bank', 'caixa.gov',
+                'bb.com.br', 'picpay', 'pagbank', 'pagseguro', 'bancosafra', 'cetelem'
+              ];
+              for (var i = 0; i < markers.length; i++) {
+                if (h.indexOf(markers[i]) >= 0) return true;
+              }
+            } catch (e) {}
+            return false;
+          }
+
+          function notifyCameraPermissionLocal(origin, state) {
+            var next = (state === 'granted' || state === 'denied') ? state : 'prompt';
+            __camPermState = next;
+            __camPermKnown = true;
+            for (var si = 0; si < __camPermStatuses.length; si++) {
+              var stObj = __camPermStatuses[si];
+              if (stObj && stObj.state !== next) {
+                stObj.state = next;
+                try {
+                  var ev = new Event('change');
+                  if (typeof stObj.onchange === 'function') stObj.onchange(ev);
+                  if (typeof stObj.dispatchEvent === 'function') stObj.dispatchEvent(ev);
+                } catch (e) {}
+              }
+            }
+            if (next === 'granted' || next === 'denied') {
+              var waiters = __camPermWaiters.slice();
+              __camPermWaiters = [];
+              for (var wi = 0; wi < waiters.length; wi++) {
+                try { waiters[wi](next); } catch (e) {}
+              }
+            }
+            try {
+              if (w.frames && w.frames.length) {
+                for (var fi = 0; fi < w.frames.length; fi++) {
+                  try {
+                    w.frames[fi].postMessage({
+                      __operax_vcam_cam_perm: true,
+                      origin: origin || '',
+                      state: next
+                    }, '*');
+                  } catch (e) {}
+                }
+              }
+            } catch (e) {}
+          }
+
+          w.__operaxNotifyCameraPermission = function(origin, state) {
+            notifyCameraPermissionLocal(origin, state);
+          };
 
           function broadcastStudioToChildFrames(parsedStudio, rev) {
             try {
@@ -184,12 +246,33 @@ object VirtualCameraShim {
                     applyIncomingStudioUpdate(d.__operax_vcam_studio, d.__studioSeq);
                     return;
                   }
+                  if (d.__operax_vcam_cam_perm) {
+                    notifyCameraPermissionLocal(d.origin || '', d.state || 'prompt');
+                    return;
+                  }
+                  if (d.__operax_vcam_cam_req) {
+                    var cbr = getBridge();
+                    if (cbr && typeof cbr.requestNativeCameraPermission === 'function') {
+                      var reqOrig = String(d.origin || (w.location && w.location.origin) || '');
+                      cbr.requestNativeCameraPermission(reqOrig);
+                    }
+                    return;
+                  }
                   if (typeof d.__operax_vcam_req !== 'number') return;
                   var br = getBridge();
                   if (!br) return;
                   var cfgJson = br.getVirtualCameraConfigJson();
                   var imgUrl = '';
                   var vidUrl = '';
+                  var camOrigin = String(d.origin || (w.location && w.location.origin) || '');
+                  var camState = 'prompt';
+                  var hasAndroidCam = false;
+                  if (typeof br.getNativeCameraPermissionState === 'function') {
+                    camState = br.getNativeCameraPermissionState(camOrigin) || 'prompt';
+                  }
+                  if (typeof br.hasAndroidCameraPermission === 'function') {
+                    hasAndroidCam = Boolean(br.hasAndroidCameraPermission());
+                  }
                   if (d.needImage && typeof br.getActiveImageDataUrl === 'function') {
                     imgUrl = br.getActiveImageDataUrl() || '';
                   }
@@ -201,7 +284,9 @@ object VirtualCameraShim {
                       __operax_vcam_res: d.__operax_vcam_req,
                       cfgJson: cfgJson,
                       imageDataUrl: imgUrl,
-                      videoFrameDataUrl: vidUrl
+                      videoFrameDataUrl: vidUrl,
+                      camPermState: camState,
+                      hasAndroidCam: hasAndroidCam
                     }, '*');
                   }
                 } catch (e) {}
@@ -216,7 +301,12 @@ object VirtualCameraShim {
               w.addEventListener('message', function(ev) {
                 try {
                   var d = ev && ev.data;
-                  if (!d || typeof d.__operax_vcam_res !== 'number') return;
+                  if (!d) return;
+                  if (d.__operax_vcam_cam_perm) {
+                    notifyCameraPermissionLocal(d.origin || '', d.state || 'prompt');
+                    return;
+                  }
+                  if (typeof d.__operax_vcam_res !== 'number') return;
                   if (d.cfgJson) {
                     var nextCfg = JSON.parse(d.cfgJson);
                     var prevStudio = __cachedBridgeCfg && __cachedBridgeCfg.studio;
@@ -225,6 +315,10 @@ object VirtualCameraShim {
                       __cachedBridgeCfg.studio = prevStudio;
                     }
                     __lastBridgeReadMs = Date.now();
+                  }
+                  if (typeof d.camPermState === 'string') {
+                    __camPermState = (d.camPermState === 'granted' || d.camPermState === 'denied') ? d.camPermState : 'prompt';
+                    __camPermKnown = true;
                   }
                   if (typeof d.imageDataUrl === 'string' && d.imageDataUrl.indexOf('data:') === 0) {
                     __relayedImageDataUrl = d.imageDataUrl;
@@ -275,6 +369,7 @@ object VirtualCameraShim {
               try {
                 target.postMessage({
                   __operax_vcam_req: reqId,
+                  origin: (w.location && w.location.origin) ? String(w.location.origin) : '',
                   needImage: Boolean(opts && opts.needImage),
                   needVideo: Boolean(opts && opts.needVideo),
                   elapsedMs: (opts && opts.elapsedMs) || 0
@@ -354,7 +449,14 @@ object VirtualCameraShim {
               blackout: Boolean(s.blackout),
               fitMode: s.fitMode === 'contain' ? 'contain' : 'cover',
               mobileRealism: s.mobileRealism === undefined ? true : Boolean(s.mobileRealism),
-              cameraFacing: s.cameraFacing === 'environment' ? 'environment' : 'user'
+              cameraFacing: s.cameraFacing === 'environment' ? 'environment' : 'user',
+              playbackPaused: s.playbackPaused === undefined ? undefined : Boolean(s.playbackPaused),
+              playbackLoop: s.playbackLoop === undefined ? undefined : Boolean(s.playbackLoop),
+              playbackRate: s.playbackRate !== undefined ? Math.min(4, Math.max(0.25, Number(s.playbackRate) || 1)) : 1,
+              seekToSec: (s.seekToSec !== undefined && isFinite(Number(s.seekToSec))) ? Math.max(0, Number(s.seekToSec)) : undefined,
+              seekSeq: (s.seekSeq !== undefined && isFinite(Number(s.seekSeq))) ? Number(s.seekSeq) : undefined,
+              trimStartSec: (s.trimStartSec !== undefined && isFinite(Number(s.trimStartSec))) ? Math.max(0, Number(s.trimStartSec)) : 0,
+              trimEndSec: (s.trimEndSec !== undefined && isFinite(Number(s.trimEndSec)) && Number(s.trimEndSec) > 0) ? Number(s.trimEndSec) : undefined
             };
           }
 
@@ -451,9 +553,14 @@ object VirtualCameraShim {
             var isImage = String(cfg.mediaType || '').toUpperCase() === 'IMAGE';
             var viewportPortrait = (w.innerHeight && w.innerWidth) ? (w.innerHeight >= w.innerWidth) : true;
             var portraitPreferred = st.mobileRealism || isImage || rawH >= rawW || viewportPortrait;
+            var kycHost = isStrictKycHost();
+            var vpRatio = (w.innerWidth > 0 && w.innerHeight > 0) ? (w.innerWidth / w.innerHeight) : (720 / 1280);
+            var autoPortraitAspect = (kycHost || portraitPreferred)
+              ? Math.min(0.78, Math.max(0.52, vpRatio <= 1 ? vpRatio : (720 / 1280)))
+              : (rawW / rawH);
             var baseAspect = (reqAspect && reqAspect > 0.25 && reqAspect < 4)
               ? reqAspect
-              : (portraitPreferred ? (720 / 1280) : (rawW / rawH));
+              : (portraitPreferred ? autoPortraitAspect : (rawW / rawH));
 
             if (reqW && reqH) {
               var outW = reqW;
@@ -506,7 +613,9 @@ object VirtualCameraShim {
               };
             }
             if (portraitPreferred) {
-              return { width: 720, height: 1280 };
+              var autoW = 720;
+              var autoH = clampEvenDim(autoW / baseAspect, 720, 1440);
+              return { width: autoW, height: autoH };
             }
             return {
               width: clampEvenDim(rawW, 240, 1280),
@@ -797,7 +906,7 @@ object VirtualCameraShim {
               var height = outSize.height;
               var reqFps = (videoConstraint && typeof videoConstraint === 'object') ? extractDimVal(videoConstraint.frameRate) : null;
               var baseFps = Number(initialCfg.fps) || 30;
-              var fps = Math.min(30, Math.max(20, Math.round(reqFps || baseFps)));
+              var fps = Math.min(60, Math.max(20, Math.round(reqFps || baseFps)));
               var activeFacing = extractRequestedFacing(videoConstraint, initialStudio.cameraFacing || 'user');
               var activeDeviceId = activeFacing === 'environment' ? BACK_DEV_ID : FRONT_DEV_ID;
               var activeGroupId = activeFacing === 'environment' ? BACK_GRP_ID : FRONT_GRP_ID;
@@ -871,9 +980,18 @@ object VirtualCameraShim {
               var lastDrawnVideoTime = -1;
               var lastDrawnFallbackRef = null;
               var lastStudioDrawnKey = '';
+              var lastAppliedSeekSeq = -1;
+              var lastPauseState = null;
+              var videoSeekOffsetMs = 0;
+              var frozenElapsedSec = 0;
+              var cachedCropRect = null;
+              var cachedCropKey = '';
+              var lastCropCheckMs = 0;
               var frameTicks = 0;
               var presentedFramesCount = 0;
               var streamMeta = { rvfcQueue: [] };
+              var createdStreamRef = null;
+              var lastConsumerFixMs = 0;
 
               function invalidateBakedImage() {
                 bakedImageCanvas = null;
@@ -943,6 +1061,12 @@ object VirtualCameraShim {
                 lastDecodedVideoFrameKey = '';
                 lastDrawnVideoTime = -1;
                 lastDrawnFallbackRef = null;
+                lastAppliedSeekSeq = -1;
+                lastPauseState = null;
+                videoSeekOffsetMs = 0;
+                cachedCropRect = null;
+                cachedCropKey = '';
+                lastCropCheckMs = 0;
                 mediaLoadFailed = false;
                 invalidateBakedImage();
                 if (imgBitmap) {
@@ -1174,6 +1298,98 @@ object VirtualCameraShim {
                 }
               }
 
+              function detectContentCropRect(el, srcW, srcH, key, isImg) {
+                var nowC = Date.now();
+                if (cachedCropRect && cachedCropKey === key && (isImg || (nowC - lastCropCheckMs) < 2500)) {
+                  return cachedCropRect;
+                }
+                lastCropCheckMs = nowC;
+                var full = { sx: 0, sy: 0, sw: srcW, sh: srcH };
+                if (!el || srcW < 64 || srcH < 64) {
+                  cachedCropRect = full;
+                  cachedCropKey = key;
+                  return full;
+                }
+                try {
+                  var probe = doc.createElement('canvas');
+                  probe.width = 32;
+                  probe.height = 32;
+                  var pctx = probe.getContext('2d');
+                  if (!pctx) return full;
+                  pctx.drawImage(el, 0, 0, 32, 32);
+                  var data = pctx.getImageData(0, 0, 32, 32).data;
+                  function colIsBlack(x) {
+                    var dark = 0;
+                    for (var y = 0; y < 32; y++) {
+                      var idx = (y * 32 + x) * 4;
+                      if ((data[idx] + data[idx + 1] + data[idx + 2]) <= 42) dark++;
+                    }
+                    return dark >= 29;
+                  }
+                  function rowIsBlack(y) {
+                    var dark = 0;
+                    for (var x = 0; x < 32; x++) {
+                      var idx = (y * 32 + x) * 4;
+                      if ((data[idx] + data[idx + 1] + data[idx + 2]) <= 42) dark++;
+                    }
+                    return dark >= 29;
+                  }
+                  var left = 0;
+                  while (left < 11 && colIsBlack(left)) left++;
+                  var right = 0;
+                  while (right < 11 && colIsBlack(31 - right)) right++;
+                  var top = 0;
+                  while (top < 11 && rowIsBlack(top)) top++;
+                  var bottom = 0;
+                  while (bottom < 11 && rowIsBlack(31 - bottom)) bottom++;
+
+                  var trimL = (left >= 2 && right >= 2) ? Math.min(left, right) : 0;
+                  var trimT = (top >= 2 && bottom >= 2) ? Math.min(top, bottom) : 0;
+                  if (trimL > 0 || trimT > 0) {
+                    var sx = Math.floor((trimL / 32) * srcW);
+                    var sy = Math.floor((trimT / 32) * srcH);
+                    var sw = Math.max(32, srcW - sx * 2);
+                    var sh = Math.max(32, srcH - sy * 2);
+                    cachedCropRect = { sx: sx, sy: sy, sw: sw, sh: sh };
+                  } else {
+                    cachedCropRect = full;
+                  }
+                  cachedCropKey = key;
+                  return cachedCropRect;
+                } catch (e) {
+                  return full;
+                }
+              }
+
+              function enforceConsumerVideoCover() {
+                if (!createdStreamRef) return;
+                var nowFix = Date.now();
+                if ((nowFix - lastConsumerFixMs) < 900) return;
+                lastConsumerFixMs = nowFix;
+                try {
+                  var videos = doc.querySelectorAll ? doc.querySelectorAll('video') : [];
+                  for (var i = 0; i < videos.length; i++) {
+                    var v = videos[i];
+                    if (v && v.srcObject === createdStreamRef) {
+                      var rect = v.getBoundingClientRect ? v.getBoundingClientRect() : null;
+                      if (rect && rect.width > 80 && rect.height > 80) {
+                        var cs = w.getComputedStyle ? w.getComputedStyle(v) : null;
+                        var fit = cs ? cs.objectFit : '';
+                        if (!fit || fit === 'contain' || fit === 'scale-down') {
+                          var boxAspect = rect.width / rect.height;
+                          var streamAspect = width / height;
+                          var ratioDiff = Math.max(boxAspect / streamAspect, streamAspect / boxAspect);
+                          if (ratioDiff <= 1.85 || isStrictKycHost()) {
+                            v.style.objectFit = 'cover';
+                            v.style.objectPosition = 'center center';
+                          }
+                        }
+                      }
+                    }
+                  }
+                } catch (e) {}
+              }
+
               function drawStudioTransformed(el, rawSrcW, rawSrcH, st, elapsedSec, isBakedImg) {
                 if (st.blackout) {
                   drawCleanSensorBlack(ctx, width, height);
@@ -1181,16 +1397,23 @@ object VirtualCameraShim {
                   return;
                 }
 
-                if (st.freezeFrame && hasPaintedRealContent) return;
-
                 if (!el || !rawSrcW || !rawSrcH) {
                   drawCleanSensorBlack(ctx, width, height);
                   return;
                 }
 
+                // Do NOT short-circuit when freezeFrame=true so live zoom, pan, rotate, flip, color & seek still update immediately!
+                var effectiveElapsed = st.freezeFrame ? frozenElapsedSec : elapsedSec;
+                if (!st.freezeFrame) {
+                  frozenElapsedSec = elapsedSec;
+                }
+
                 var drawSource = isBakedImg ? ensureBakedImage(el, rawSrcW, rawSrcH, st) : el;
                 var srcW = (drawSource && drawSource.width) ? drawSource.width : rawSrcW;
                 var srcH = (drawSource && drawSource.height) ? drawSource.height : rawSrcH;
+                var crop = detectContentCropRect(drawSource, srcW, srcH, activeSessionKey + '|' + srcW + 'x' + srcH, isBakedImg);
+                var effSrcW = crop.sw;
+                var effSrcH = crop.sh;
 
                 ctx.save();
                 ctx.fillStyle = '#000000';
@@ -1202,8 +1425,8 @@ object VirtualCameraShim {
                 var dynRot = 0;
                 var aeDelta = 0;
 
-                if (st.motionMode && st.motionMode !== 'none') {
-                  var t = elapsedSec * st.motionSpeed;
+                if (!st.freezeFrame && st.motionMode && st.motionMode !== 'none') {
+                  var t = effectiveElapsed * st.motionSpeed;
                   var inten = st.motionIntensity;
                   if (st.motionMode === 'ken_burns') {
                     dynZoom = 1 + (0.14 * inten) * (0.5 - 0.5 * Math.cos(t * 0.9));
@@ -1224,8 +1447,8 @@ object VirtualCameraShim {
                 }
 
                 // Apply micro-handheld breathing ONLY on static IMAGE sources; never distort/rotate real VIDEO liveness
-                if (isBakedImg && st.mobileRealism) {
-                  var mT = elapsedSec;
+                if (!st.freezeFrame && isBakedImg && st.mobileRealism) {
+                  var mT = effectiveElapsed;
                   if (!st.motionMode || st.motionMode === 'none') {
                     dynZoom = Math.max(dynZoom, 1.018) * (1 + 0.002 * Math.sin(mT * 1.15));
                     dynPanX += Math.sin(mT * 0.85) * 0.25;
@@ -1237,15 +1460,32 @@ object VirtualCameraShim {
                   aeDelta = Math.sin(mT * 0.85) * 0.006;
                 }
 
-                var baseScale = st.fitMode === 'contain'
-                  ? Math.min(width / srcW, height / srcH)
-                  : Math.max(width / srcW, height / srcH);
-                var drawW = srcW * baseScale;
-                var drawH = srcH * baseScale;
+                var forceCover = isStrictKycHost() || st.fitMode !== 'contain';
+                var baseScale = forceCover
+                  ? Math.max(width / effSrcW, height / effSrcH)
+                  : Math.min(width / effSrcW, height / effSrcH);
+                var drawW = effSrcW * baseScale;
+                var drawH = effSrcH * baseScale;
+                var totalRad = ((st.rotationDeg + dynRot) * Math.PI) / 180;
                 var totalZoom = st.zoom * dynZoom;
                 var shiftX = ((st.panX + dynPanX) / 100) * (width * 0.45);
                 var shiftY = ((st.panY + dynPanY) / 100) * (height * 0.45);
-                var totalRad = ((st.rotationDeg + dynRot) * Math.PI) / 180;
+
+                if (forceCover) {
+                  var cosA = Math.abs(Math.cos(totalRad));
+                  var sinA = Math.abs(Math.sin(totalRad));
+                  var rotCoverScale = Math.max(
+                    (width * cosA + height * sinA) / drawW,
+                    (width * sinA + height * cosA) / drawH
+                  );
+                  if (totalZoom < rotCoverScale) totalZoom = rotCoverScale;
+                  var scaledW = drawW * totalZoom;
+                  var scaledH = drawH * totalZoom;
+                  var maxPanX = Math.max(0, (scaledW - (width * cosA + height * sinA)) / 2);
+                  var maxPanY = Math.max(0, (scaledH - (width * sinA + height * cosA)) / 2);
+                  shiftX = Math.min(maxPanX, Math.max(-maxPanX, shiftX));
+                  shiftY = Math.min(maxPanY, Math.max(-maxPanY, shiftY));
+                }
 
                 if (!isBakedImg) {
                   var staticFilter = buildStaticColorFilter(st);
@@ -1259,7 +1499,7 @@ object VirtualCameraShim {
                 ctx.scale((st.flipH ? -1 : 1) * totalZoom, (st.flipV ? -1 : 1) * totalZoom);
 
                 try {
-                  ctx.drawImage(drawSource, -drawW / 2, -drawH / 2, drawW, drawH);
+                  ctx.drawImage(drawSource, crop.sx, crop.sy, crop.sw, crop.sh, -drawW / 2, -drawH / 2, drawW, drawH);
                   hasPaintedRealContent = true;
                 } catch (err) {}
                 ctx.restore();
@@ -1422,18 +1662,9 @@ object VirtualCameraShim {
                 }
 
                 var st = normalizeStudio(liveCfg.studio);
-                if (st.freezeFrame && (!hasPaintedFirstFrame || !hasPaintedRealContent)) {
-                  st = Object.assign({}, st, { freezeFrame: false });
-                }
                 var studioKey = JSON.stringify(st) + '|' + __studioRevision;
-
-                if (liveCfg.isPaused && hasPaintedFirstFrame && hasPaintedRealContent && studioKey === lastStudioDrawnKey) {
-                  if ((perfNow - lastForcedPaintMs) > 250) {
-                    lastForcedPaintMs = perfNow;
-                    emitLiveTrackFrame(perfNow, elapsedSec);
-                  }
-                  return;
-                }
+                var shouldPauseVideo = Boolean(st.freezeFrame || st.playbackPaused || liveCfg.isPaused);
+                var effectiveLoop = (st.playbackLoop !== undefined) ? Boolean(st.playbackLoop) : (liveCfg.loop !== false);
 
                 if (isImage) {
                   if (!usingNativeDataUrl) {
@@ -1456,19 +1687,52 @@ object VirtualCameraShim {
                   } else {
                     drawCleanSensorBlack(ctx, width, height);
                   }
+                  lastStudioDrawnKey = studioKey;
                   emitLiveTrackFrame(perfNow, elapsedSec);
                   lastForcedPaintMs = perfNow;
                 } else {
                   var htmlVideoReady = Boolean(mediaEl && mediaEl.readyState >= 2 && mediaEl.videoWidth > 0);
                   if (htmlVideoReady) {
                     useNativeVideoBridgeFallback = false;
-                    var curVidTime = mediaEl.currentTime;
-                    if (mediaEl.paused && !mediaEl.ended) {
+                    if (mediaEl.loop !== effectiveLoop) {
+                      mediaEl.loop = effectiveLoop;
+                    }
+                    if (st.playbackRate && Math.abs(mediaEl.playbackRate - st.playbackRate) > 0.02) {
+                      try { mediaEl.playbackRate = st.playbackRate; } catch (e) {}
+                    }
+                    if (st.seekSeq !== undefined && st.seekSeq !== lastAppliedSeekSeq && st.seekToSec !== undefined) {
+                      lastAppliedSeekSeq = st.seekSeq;
                       try {
-                        var playRes = mediaEl.play();
-                        if (playRes && typeof playRes.catch === 'function') playRes.catch(function() {});
+                        var maxSeek = (mediaEl.duration && isFinite(mediaEl.duration)) ? Math.max(0, mediaEl.duration - 0.04) : st.seekToSec;
+                        mediaEl.currentTime = Math.min(maxSeek, Math.max(0, st.seekToSec));
+                        lastDrawnVideoTime = -1;
                       } catch (e) {}
                     }
+                    if (!shouldPauseVideo && st.trimEndSec && st.trimEndSec > st.trimStartSec && mediaEl.currentTime >= st.trimEndSec) {
+                      if (effectiveLoop) {
+                        try { mediaEl.currentTime = st.trimStartSec; lastDrawnVideoTime = -1; } catch (e) {}
+                      } else {
+                        try { mediaEl.pause(); } catch (e) {}
+                      }
+                    }
+                    if (shouldPauseVideo !== lastPauseState) {
+                      lastPauseState = shouldPauseVideo;
+                      try {
+                        if (shouldPauseVideo) {
+                          mediaEl.pause();
+                        } else if (!mediaEl.ended || effectiveLoop) {
+                          if (mediaEl.ended && effectiveLoop) mediaEl.currentTime = st.trimStartSec || 0;
+                          var playRes = mediaEl.play();
+                          if (playRes && typeof playRes.catch === 'function') playRes.catch(function() {});
+                        }
+                      } catch (e) {}
+                    } else if (!shouldPauseVideo && mediaEl.paused && !mediaEl.ended) {
+                      try {
+                        var playRes2 = mediaEl.play();
+                        if (playRes2 && typeof playRes2.catch === 'function') playRes2.catch(function() {});
+                      } catch (e) {}
+                    }
+                    var curVidTime = mediaEl.currentTime;
                     if (!hasPaintedRealContent || curVidTime !== lastDrawnVideoTime || studioKey !== lastStudioDrawnKey || (perfNow - lastForcedPaintMs) > 220) {
                       lastDrawnVideoTime = curVidTime;
                       lastStudioDrawnKey = studioKey;
@@ -1477,6 +1741,11 @@ object VirtualCameraShim {
                       emitLiveTrackFrame(perfNow, curVidTime);
                     }
                   } else {
+                    if (st.seekSeq !== undefined && st.seekSeq !== lastAppliedSeekSeq && st.seekToSec !== undefined) {
+                      lastAppliedSeekSeq = st.seekSeq;
+                      videoSeekOffsetMs = Math.max(0, Math.round(st.seekToSec * 1000)) - elapsedMs;
+                      lastDecodedVideoFrameKey = '';
+                    }
                     // Try local chunked bridge blob upgrade before hitting frame-by-frame fallback
                     if (!triedNativeBridgeBlob && (mediaLoadFailed || (perfNow - videoAttachPerfMs) > 900)) {
                       tryBridgeBlobUpgrade(mediaEl);
@@ -1485,9 +1754,10 @@ object VirtualCameraShim {
                     if (mediaLoadFailed || (perfNow - videoAttachPerfMs) > 1500) {
                       useNativeVideoBridgeFallback = true;
                     }
-                    if (useNativeVideoBridgeFallback && (perfNow - lastVideoBridgePollMs) >= 34) {
+                    if (useNativeVideoBridgeFallback && (!shouldPauseVideo || !lastDecodedVideoFrameKey) && (perfNow - lastVideoBridgePollMs) >= 16) {
                       lastVideoBridgePollMs = perfNow;
-                      pollNativeVideoFallbackFrame(elapsedMs);
+                      var effFallbackMs = Math.max(0, elapsedMs + videoSeekOffsetMs);
+                      pollNativeVideoFallbackFrame(effFallbackMs);
                     }
                     if (videoFallbackBitmap && videoFallbackBitmap.width > 0) {
                       if (!hasPaintedRealContent || videoFallbackBitmap !== lastDrawnFallbackRef || studioKey !== lastStudioDrawnKey || (perfNow - lastForcedPaintMs) > 220) {
@@ -1517,6 +1787,7 @@ object VirtualCameraShim {
                     }
                   }
                 }
+                enforceConsumerVideoCover();
                 hasPaintedFirstFrame = true;
 
                 frameTicks++;
@@ -1539,7 +1810,7 @@ object VirtualCameraShim {
               };
               __activeStudioRepainters.push(liveRepaintCb);
 
-              var minFrameIntervalMs = Math.max(28, Math.floor(1000 / fps) - 3);
+              var minFrameIntervalMs = Math.max(12, Math.floor(1000 / fps) - 2);
               var rafLoop = function(ts) {
                 if (disposed) return;
                 if (!lastDrawPerfMs || (ts - lastDrawPerfMs) >= minFrameIntervalMs) {
@@ -1559,7 +1830,7 @@ object VirtualCameraShim {
                   }
                 }, 150);
               } else {
-                fallbackTimerId = setInterval(function() { renderTick(performance.now()); }, Math.max(30, Math.round(1000 / fps)));
+                fallbackTimerId = setInterval(function() { renderTick(performance.now()); }, Math.max(16, Math.round(1000 / fps)));
               }
 
               function decorateVideoTrack(track, ownsLifecycle) {
@@ -1604,7 +1875,7 @@ object VirtualCameraShim {
                     width: { min: 160, max: 1920 },
                     height: { min: 120, max: 1280 },
                     aspectRatio: { min: 0.4, max: 2.2 },
-                    frameRate: { min: 1, max: 30 },
+                    frameRate: { min: 1, max: 60 },
                     facingMode: [activeFacing],
                     resizeMode: ['none', 'crop-and-scale'],
                     whiteBalanceMode: ['continuous'],
@@ -1630,8 +1901,8 @@ object VirtualCameraShim {
                       }
                       var reqFps = extractDimVal(nextConstraints.frameRate);
                       if (reqFps && reqFps >= 10) {
-                        fps = Math.min(30, Math.max(15, Math.round(reqFps)));
-                        minFrameIntervalMs = Math.max(28, Math.floor(1000 / fps) - 3);
+                        fps = Math.min(60, Math.max(15, Math.round(reqFps)));
+                        minFrameIntervalMs = Math.max(12, Math.floor(1000 / fps) - 2);
                       }
                       appliedConstraints = Object.assign({}, appliedConstraints, nextConstraints, {
                         width: width,
@@ -1663,6 +1934,7 @@ object VirtualCameraShim {
               var finalizeStream = function() {
                 renderTick(performance.now());
                 var outStream = canvas.captureStream(fps);
+                createdStreamRef = outStream;
                 if (vStreamMetaMap) {
                   vStreamMetaMap.set(outStream, streamMeta);
                 }
@@ -1810,15 +2082,32 @@ object VirtualCameraShim {
           defineFn(mediaDevices, 'getSupportedConstraints', hookedSupportedConstraints, 'getSupportedConstraints');
           if (mdProto) defineFn(mdProto, 'getSupportedConstraints', hookedSupportedConstraints, 'getSupportedConstraints');
 
-          function readNativeCameraPermissionForOrigin() {
+          function readNativeCameraPermissionState() {
             try {
               var br = getBridge();
               var orig = (w.location && w.location.origin) ? String(w.location.origin) : '';
+              if (br && typeof br.getNativeCameraPermissionState === 'function') {
+                var st = br.getNativeCameraPermissionState(orig);
+                if (st === 'granted' || st === 'denied' || st === 'prompt') {
+                  __camPermState = st;
+                  __camPermKnown = true;
+                  return st;
+                }
+              }
               if (br && typeof br.hasNativeCameraPermission === 'function') {
-                return Boolean(br.hasNativeCameraPermission(orig));
+                var ok = Boolean(br.hasNativeCameraPermission(orig));
+                if (ok) {
+                  __camPermState = 'granted';
+                  __camPermKnown = true;
+                  return 'granted';
+                }
               }
             } catch (e) {}
-            return false;
+            return __camPermKnown ? __camPermState : 'prompt';
+          }
+
+          function readNativeCameraPermissionForOrigin() {
+            return readNativeCameraPermissionState() === 'granted';
           }
 
           function readAndroidCameraPermission() {
@@ -1831,13 +2120,87 @@ object VirtualCameraShim {
             return false;
           }
 
+          function requestNativeCameraPermissionViaBridge() {
+            var orig = (w.location && w.location.origin) ? String(w.location.origin) : '';
+            try {
+              var br = getBridge();
+              if (br && typeof br.requestNativeCameraPermission === 'function') {
+                br.requestNativeCameraPermission(orig);
+                return true;
+              }
+            } catch (e) {}
+            try {
+              var target = (w.top && w.top !== w) ? w.top : ((w.parent && w.parent !== w) ? w.parent : null);
+              if (target && typeof target.postMessage === 'function') {
+                target.postMessage({ __operax_vcam_cam_req: true, origin: orig }, '*');
+                return true;
+              }
+            } catch (e) {}
+            return false;
+          }
+
+          function waitForNativeCameraDecision(timeoutMs) {
+            var cur = readNativeCameraPermissionState();
+            if (cur === 'granted') return Promise.resolve('granted');
+            if (cur === 'denied') return Promise.resolve('denied');
+            return new Promise(function(resolve) {
+              var done = false;
+              var pollId = setInterval(function() {
+                var st = readNativeCameraPermissionState();
+                if (st === 'granted' || st === 'denied') {
+                  if (!done) {
+                    done = true;
+                    clearInterval(pollId);
+                    clearTimeout(timerId);
+                    resolve(st);
+                  }
+                }
+              }, 220);
+              var timerId = setTimeout(function() {
+                if (!done) {
+                  done = true;
+                  clearInterval(pollId);
+                  resolve(readNativeCameraPermissionState());
+                }
+              }, timeoutMs || 60000);
+              __camPermWaiters.push(function(st) {
+                if (!done) {
+                  done = true;
+                  clearInterval(pollId);
+                  clearTimeout(timerId);
+                  resolve(st);
+                }
+              });
+            });
+          }
+
           function ensureNativeCameraPermissionGate() {
-            if (readNativeCameraPermissionForOrigin()) {
+            var st = readNativeCameraPermissionState();
+            if (st === 'granted') {
               return Promise.resolve();
+            }
+            if (st === 'denied') {
+              return Promise.reject(new DOMException('Permissão de câmera negada pelo usuário', 'NotAllowedError'));
             }
             if (!origGetUserMedia) {
+              if (requestNativeCameraPermissionViaBridge()) {
+                return waitForNativeCameraDecision(60000).then(function(dec) {
+                  if (dec === 'granted') return;
+                  throw new DOMException('Permissão de câmera negada pelo usuário', 'NotAllowedError');
+                });
+              }
               return Promise.resolve();
             }
+            var triggerBridgeFallback = function(origErr) {
+              if (readNativeCameraPermissionState() === 'granted') return Promise.resolve();
+              if (requestNativeCameraPermissionViaBridge()) {
+                return waitForNativeCameraDecision(60000).then(function(dec) {
+                  if (dec === 'granted') return;
+                  throw (origErr || new DOMException('Permissão de câmera negada pelo usuário', 'NotAllowedError'));
+                });
+              }
+              throw (origErr || new DOMException('Permissão de câmera negada pelo usuário', 'NotAllowedError'));
+            };
             return origGetUserMedia({ video: true, audio: false }).then(function(probeStream) {
               try {
                 if (probeStream && typeof probeStream.getTracks === 'function') {
@@ -1846,15 +2209,17 @@ object VirtualCameraShim {
                   });
                 }
               } catch (e) {}
+              if (readNativeCameraPermissionState() === 'prompt' && !readAndroidCameraPermission()) {
+                return triggerBridgeFallback(null);
+              }
             }).catch(function(err) {
-              var errName = err && err.name ? String(err.name) : '';
-              if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError') {
-                throw err;
-              }
+              var curState = readNativeCameraPermissionState();
+              if (curState === 'granted') return;
+              if (curState === 'denied') throw err;
               if (readAndroidCameraPermission()) {
-                return;
+                return triggerBridgeFallback(err);
               }
-              throw err;
+              return triggerBridgeFallback(err);
             });
           }
 
@@ -1962,15 +2327,31 @@ object VirtualCameraShim {
             var hookedPermQuery = function(desc) {
               if (desc && desc.name === 'camera') {
                 return ensureConfigReady(false).then(function(cfg) {
-                  if (shouldExposeVirtualCam(cfg) && readNativeCameraPermissionForOrigin()) {
-                    return {
-                      state: 'granted',
+                  if (shouldExposeVirtualCam(cfg)) {
+                    var st = readNativeCameraPermissionState();
+                    var listeners = {};
+                    var statusObj = {
+                      state: st,
                       name: 'camera',
                       onchange: null,
-                      addEventListener: function() {},
-                      removeEventListener: function() {},
-                      dispatchEvent: function() { return true; }
+                      addEventListener: function(type, fn) {
+                        if (!listeners[type]) listeners[type] = [];
+                        if (typeof fn === 'function' && listeners[type].indexOf(fn) === -1) listeners[type].push(fn);
+                      },
+                      removeEventListener: function(type, fn) {
+                        if (!listeners[type]) return;
+                        listeners[type] = listeners[type].filter(function(f) { return f !== fn; });
+                      },
+                      dispatchEvent: function(evt) {
+                        var list = (evt && listeners[evt.type]) ? listeners[evt.type] : [];
+                        for (var i = 0; i < list.length; i++) {
+                          try { list[i](evt); } catch (e) {}
+                        }
+                        return true;
+                      }
                     };
+                    __camPermStatuses.push(statusObj);
+                    return statusObj;
                   }
                   return origPermQueryRaw.call(nav.permissions, desc);
                 }).catch(function() {
